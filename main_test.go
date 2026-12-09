@@ -67,8 +67,18 @@ func newTestEndpoint(t *testing.T, h http.Handler) *endpoint.Instance {
 	return endpoint.New(u.Hostname(), u.Port(), "http", "", nil, nil, nil, time.Second)
 }
 
-func newTestProxy(t *testing.T, donor, target *fakeRiak) http.HandlerFunc {
+// useRiakMode switches the hooks to riak mode for one test.
+func useRiakMode(t *testing.T) {
+	need, post, after := isNeedProxyPass, postProcess, responseAfterStore
+	ue, he, hd := urlEncoder, headerEncoder, headerDecoder
+	t.Cleanup(func() {
+		isNeedProxyPass, postProcess, responseAfterStore = need, post, after
+		urlEncoder, headerEncoder, headerDecoder = ue, he, hd
+	})
 	setRiakProxyMode()
+}
+
+func newTestProxy(t *testing.T, donor, target *fakeRiak) http.HandlerFunc {
 	donors := endpoint.NewInstances()
 	donors.Add(newTestEndpoint(t, donor).MakeReadOnly())
 	return makeHandler(donors, newTestEndpoint(t, target), "", "", negativecache.New(0))
@@ -80,7 +90,8 @@ func get(proxy http.HandlerFunc, path string) *httptest.ResponseRecorder {
 	return rec
 }
 
-func TestDonorGetServesTargetCopy(t *testing.T) {
+func TestRiakDonorGetServesTargetCopy(t *testing.T) {
+	useRiakMode(t)
 	donor := newFakeRiak("donor")
 	donor.values["/riak/b/k"] = fakeValue{vclock: "vc", body: "v"}
 	target := newFakeRiak("target")
@@ -105,7 +116,8 @@ func TestDonorGetServesTargetCopy(t *testing.T) {
 	}
 }
 
-func TestDonorGetFallsBackWhenStoreFails(t *testing.T) {
+func TestRiakDonorGetFallsBackWhenStoreFails(t *testing.T) {
+	useRiakMode(t)
 	donor := newFakeRiak("donor")
 	donor.values["/riak/b/k"] = fakeValue{vclock: "vc", body: "v"}
 	target := newFakeRiak("target")
@@ -114,5 +126,18 @@ func TestDonorGetFallsBackWhenStoreFails(t *testing.T) {
 	rec := get(newTestProxy(t, donor, target), "/riak/b/k")
 	if rec.Code != http.StatusOK || rec.Body.String() != "v" || rec.Header().Get("X-Riak-Vclock") != "vc" {
 		t.Fatalf("got %d %q vclock %q, want the donor's response", rec.Code, rec.Body.String(), rec.Header().Get("X-Riak-Vclock"))
+	}
+}
+
+func TestHTTPDonorGetServesDonorResponse(t *testing.T) {
+	donor := newFakeRiak("donor")
+	donor.values["/k"] = fakeValue{vclock: "vc", body: "v"}
+	target := newFakeRiak("target")
+
+	rec := get(newTestProxy(t, donor, target), "/k")
+	stored, gets := target.value("/k")
+	if rec.Code != http.StatusOK || rec.Header().Get("X-Riak-Vclock") != "vc" || stored.body != "v" || gets != 1 {
+		t.Fatalf("got %d vclock %q, stored %q, %d target GETs; want the donor's response, stored, no read-back",
+			rec.Code, rec.Header().Get("X-Riak-Vclock"), stored.body, gets)
 	}
 }

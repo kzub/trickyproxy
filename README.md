@@ -53,9 +53,7 @@ Round 1 (cache miss):
                                         returns 200
                    trickyproxy --POST-> TARGET   (store donor's response)
                                         returns 200
-                   trickyproxy --GET--> TARGET   (read the stored copy back)
-                                        returns 200
-  Client <--200--  trickyproxy          (target's stored copy)
+  Client <--200--  trickyproxy          (donor's response)
 
 
 Round 2 (cache hit):
@@ -66,8 +64,6 @@ Round 2 (cache hit):
 ```
 
 After the first request, the data is stored on the target, so subsequent requests are served directly without contacting donors.
-
-The client gets the target's copy, not the donor's response: Riak adds its own entry to the stored copy's vclock (`X-Riak-Vclock`), so with the donor's vclock the client's next conditional write to the target would be refused. If the copy cannot be read back, the donor's response is served.
 
 ---
 
@@ -182,10 +178,10 @@ Function type for rewriting HTTP headers. In Riak mode, specifically rewrites `L
 4. **Donor request** — If proxy pass is needed, fetch from the next donor (round-robin). On donor failure, retry up to 3 times with different donors.
 
 5. **Post-processing** — After a successful donor response:
-   - **GET with 200**: Store the donor's response body into the target via POST, then read it back from the target.
+   - **GET with 200**: Store the donor's response body into the target via POST.
    - **HEAD with 200**: Retrieve the full key from the donor and store it (HEAD cannot carry a body).
 
-6. **Response** — Return the final response to the client: the target's, the stored copy read back from the target, or the donor's (HEAD, 404, or when the stored copy cannot be read back).
+6. **Response** — Return the final response (from target or donor) to the client.
 
 ### Riak Mode
 
@@ -205,6 +201,10 @@ For GET requests to Riak 2i endpoints (`/buckets/*/index/*`):
    - For each key, fetches the full value from the donor (`/riak/<bucket>/<key>`).
    - Stores each key-value pair into the target.
 3. The original 2i response from the donor is returned to the client.
+
+#### Stored Copy as the Response
+
+After a plain-key GET is stored into the target, the proxy reads the key back from the target and serves that copy instead of the donor's response (`responseAfterStore`). Riak adds its own entry to the stored copy's vclock (`X-Riak-Vclock`), so with the donor's vclock the client's next conditional write to the target would be refused. If the copy cannot be read back, the donor's response is served. Only the first read of a key makes this extra target request.
 
 ---
 
@@ -476,6 +476,7 @@ trickyproxy uses **function-variable hooks** (not Go interfaces) to allow behavi
 |----------|-----------|---------|
 | `isNeedProxyPass` | `func(resp, r, body) bool` | Decides if target response should trigger donor fallback |
 | `postProcess` | `func(donor, target, resp, r, body) (bool, error)` | Post-donor-fetch processing; returns whether to store result |
+| `responseAfterStore` | `func(target, r, resp, body) (*http.Response, []byte)` | Response served after the donor's response was stored into the target |
 | `urlEncoder` | `func(space) URLModifier` | Factory returning URL path rewriter for the target |
 | `headerEncoder` | `func(space) HeaderModifier` | Factory returning outgoing header rewriter for the target |
 | `headerDecoder` | `func(space) HeaderModifier` | Factory returning response header rewriter for the target |
@@ -494,6 +495,7 @@ func setMyMode() {
         // Your post-processing logic
         return resp.StatusCode == http.StatusOK, nil
     }
+    responseAfterStore = responseAfterStoreDefault
     urlEncoder = urlNoEncoder
     headerEncoder = headerNoEncoder
     headerDecoder = headerNoEncoder
@@ -523,7 +525,7 @@ These error category strings appear in HTTP 500 responses and log messages:
 | `DONOR_DO` | `serveRequest` | Failed to reach any donor after all retries |
 | `POST_PROCESS` | `serveRequest` | Error during post-processing (e.g., Riak 2i parsing) |
 | `TARGET_STORE` | `serveRequest` | Failed to store donor response back to target |
-| `TARGET_REREAD` | `readStored` | Log only: the stored copy could not be read back; the donor's response is served |
+| `TARGET_REREAD` | `responseAfterStoreRiak` | Log only: the stored copy could not be read back; the donor's response is served |
 | `TARGET_GET_KEY` | `retrieveKey` | Failed to GET a key from target |
 | `DONOR_GET_KEY` | `retrieveKey` | Failed to GET a key from donor |
 | `TARGET_WRITE_KEY` | `retrieveKey` | Failed to POST/store a key to target |
@@ -597,7 +599,7 @@ Sends 1000 requests with concurrency of 50 to `http://localhost:8037/riak/test/k
 go test ./...
 ```
 
-`main_test.go` covers the donor round trip of `serveRequest`; `negativecache/cache_test.go` covers the 404 cache. Key areas that would benefit from test coverage:
+`main_test.go` covers the donor round trip of `serveRequest` in both modes; `negativecache/cache_test.go` covers the 404 cache. Key areas that would benefit from test coverage:
 
 - `endpoint.Instances.Next()` round-robin behavior
 - `endpoint.Instance.Do()` retry logic

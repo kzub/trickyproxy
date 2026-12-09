@@ -311,33 +311,11 @@ func serveRequest(donor *endpoint.Instance, target *endpoint.Instance, w http.Re
 			writeErrorResponse("TARGET_STORE", r, w, err, time.Since(startTime))
 			return servFail
 		}
-		resp, body = readStored(target, r, resp, body)
+		resp, body = responseAfterStore(target, r, resp, body)
 	}
 
 	writeResponse(w, resp, body, time.Since(startTime))
 	return servOk
-}
-
-// readStored reads back a key just stored from the donor. Riak adds its own entry to the stored
-// copy's vclock, so a client holding the donor's vclock would fail its next conditional write.
-// Falls back to the donor's response if the copy cannot be read.
-func readStored(target *endpoint.Instance, r *http.Request, donorResp *http.Response, donorBody []byte) (*http.Response, []byte) {
-	resp, body, err := target.Do(r)
-	if err != nil {
-		zap.L().Error("TARGET_REREAD",
-			zap.String("url", r.URL.String()),
-			zap.String("error", err.Error()),
-		)
-		return donorResp, donorBody
-	}
-	if resp.StatusCode != http.StatusOK {
-		zap.L().Error("TARGET_REREAD",
-			zap.String("url", r.URL.String()),
-			zap.String("status", resp.Status),
-		)
-		return donorResp, donorBody
-	}
-	return resp, body
 }
 
 func writeErrorResponse(msg string, r *http.Request, w http.ResponseWriter, err error, responseTime time.Duration) {
