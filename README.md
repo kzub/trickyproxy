@@ -1,6 +1,6 @@
 # trickyproxy
 
-**Version:** 2.3.0
+**Version:** 2.3.1
 
 An HTTP reverse proxy that implements a **read-through / write-back caching pattern** between a primary storage ("target") and one or more read-only data sources ("donors"). When the target doesn't have the requested data, trickyproxy transparently fetches it from a donor and stores it back into the target for future requests.
 
@@ -53,7 +53,9 @@ Round 1 (cache miss):
                                         returns 200
                    trickyproxy --POST-> TARGET   (store donor's response)
                                         returns 200
-  Client <--200--  trickyproxy          (donor's response)
+                   trickyproxy --GET--> TARGET   (read the stored copy back)
+                                        returns 200
+  Client <--200--  trickyproxy          (target's stored copy)
 
 
 Round 2 (cache hit):
@@ -64,6 +66,8 @@ Round 2 (cache hit):
 ```
 
 After the first request, the data is stored on the target, so subsequent requests are served directly without contacting donors.
+
+The client gets the target's copy, not the donor's response: Riak adds its own entry to the stored copy's vclock (`X-Riak-Vclock`), so with the donor's vclock the client's next conditional write to the target would be refused. If the copy cannot be read back, the donor's response is served.
 
 ---
 
@@ -178,10 +182,10 @@ Function type for rewriting HTTP headers. In Riak mode, specifically rewrites `L
 4. **Donor request** — If proxy pass is needed, fetch from the next donor (round-robin). On donor failure, retry up to 3 times with different donors.
 
 5. **Post-processing** — After a successful donor response:
-   - **GET with 200**: Store the donor's response body into the target via POST.
+   - **GET with 200**: Store the donor's response body into the target via POST, then read it back from the target.
    - **HEAD with 200**: Retrieve the full key from the donor and store it (HEAD cannot carry a body).
 
-6. **Response** — Return the final response (from target or donor) to the client.
+6. **Response** — Return the final response to the client: the target's, the stored copy read back from the target, or the donor's (HEAD, 404, or when the stored copy cannot be read back).
 
 ### Riak Mode
 
@@ -519,6 +523,7 @@ These error category strings appear in HTTP 500 responses and log messages:
 | `DONOR_DO` | `serveRequest` | Failed to reach any donor after all retries |
 | `POST_PROCESS` | `serveRequest` | Error during post-processing (e.g., Riak 2i parsing) |
 | `TARGET_STORE` | `serveRequest` | Failed to store donor response back to target |
+| `TARGET_REREAD` | `readStored` | Log only: the stored copy could not be read back; the donor's response is served |
 | `TARGET_GET_KEY` | `retrieveKey` | Failed to GET a key from target |
 | `DONOR_GET_KEY` | `retrieveKey` | Failed to GET a key from donor |
 | `TARGET_WRITE_KEY` | `retrieveKey` | Failed to POST/store a key to target |
@@ -588,7 +593,11 @@ Sends 1000 requests with concurrency of 50 to `http://localhost:8037/riak/test/k
 
 ### Unit Tests
 
-No unit tests exist in the repository. Key areas that would benefit from test coverage:
+```bash
+go test ./...
+```
+
+`main_test.go` covers the donor round trip of `serveRequest`; `negativecache/cache_test.go` covers the 404 cache. Key areas that would benefit from test coverage:
 
 - `endpoint.Instances.Next()` round-robin behavior
 - `endpoint.Instance.Do()` retry logic
@@ -596,7 +605,6 @@ No unit tests exist in the repository. Key areas that would benefit from test co
 - URL/header encoding and decoding
 - `getKeysFrom2iResponse` JSON parsing
 - `buildRegexpFromPath` regex compilation and matching
-- `negativecache.Cache` TTL expiry and concurrent access
 
 ---
 
@@ -630,5 +638,5 @@ Requires AWS credentials (profile `solar`) and pushes to the configured ECR regi
 
 ```bash
 ./trickyproxy version
-# version 2.3.0
+# version 2.3.1
 ```
