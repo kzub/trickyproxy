@@ -20,7 +20,7 @@ import (
 type resultStatus int
 
 const (
-	version   string       = "2.3.0"
+	version   string       = "2.3.1"
 	servOk    resultStatus = iota
 	servFail  resultStatus = iota
 	servRetry resultStatus = iota
@@ -311,6 +311,7 @@ func serveRequest(donor *endpoint.Instance, target *endpoint.Instance, w http.Re
 			writeErrorResponse("TARGET_STORE", r, w, err, time.Since(startTime))
 			return servFail
 		}
+		resp, body = responseAfterStore(target, r, resp, body)
 	}
 
 	writeResponse(w, resp, body, time.Since(startTime))

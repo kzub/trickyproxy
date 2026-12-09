@@ -1,6 +1,6 @@
 # trickyproxy
 
-**Version:** 2.3.0
+**Version:** 2.3.1
 
 An HTTP reverse proxy that implements a **read-through / write-back caching pattern** between a primary storage ("target") and one or more read-only data sources ("donors"). When the target doesn't have the requested data, trickyproxy transparently fetches it from a donor and stores it back into the target for future requests.
 
@@ -201,6 +201,10 @@ For GET requests to Riak 2i endpoints (`/buckets/*/index/*`):
    - For each key, fetches the full value from the donor (`/riak/<bucket>/<key>`).
    - Stores each key-value pair into the target.
 3. The original 2i response from the donor is returned to the client.
+
+#### Stored Copy as the Response
+
+After a plain-key GET is stored into the target, the proxy reads the key back from the target and serves that copy instead of the donor's response (`responseAfterStore`). Riak adds its own entry to the stored copy's vclock (`X-Riak-Vclock`), so with the donor's vclock the client's next conditional write to the target would be refused. If the copy cannot be read back, the donor's response is served. Only the first read of a key makes this extra target request.
 
 ---
 
@@ -472,6 +476,7 @@ trickyproxy uses **function-variable hooks** (not Go interfaces) to allow behavi
 |----------|-----------|---------|
 | `isNeedProxyPass` | `func(resp, r, body) bool` | Decides if target response should trigger donor fallback |
 | `postProcess` | `func(donor, target, resp, r, body) (bool, error)` | Post-donor-fetch processing; returns whether to store result |
+| `responseAfterStore` | `func(target, r, resp, body) (*http.Response, []byte)` | Response served after the donor's response was stored into the target |
 | `urlEncoder` | `func(space) URLModifier` | Factory returning URL path rewriter for the target |
 | `headerEncoder` | `func(space) HeaderModifier` | Factory returning outgoing header rewriter for the target |
 | `headerDecoder` | `func(space) HeaderModifier` | Factory returning response header rewriter for the target |
@@ -490,6 +495,7 @@ func setMyMode() {
         // Your post-processing logic
         return resp.StatusCode == http.StatusOK, nil
     }
+    responseAfterStore = responseAfterStoreDefault
     urlEncoder = urlNoEncoder
     headerEncoder = headerNoEncoder
     headerDecoder = headerNoEncoder
@@ -519,6 +525,7 @@ These error category strings appear in HTTP 500 responses and log messages:
 | `DONOR_DO` | `serveRequest` | Failed to reach any donor after all retries |
 | `POST_PROCESS` | `serveRequest` | Error during post-processing (e.g., Riak 2i parsing) |
 | `TARGET_STORE` | `serveRequest` | Failed to store donor response back to target |
+| `TARGET_REREAD` | `responseAfterStoreRiak` | Log only: the stored copy could not be read back; the donor's response is served |
 | `TARGET_GET_KEY` | `retrieveKey` | Failed to GET a key from target |
 | `DONOR_GET_KEY` | `retrieveKey` | Failed to GET a key from donor |
 | `TARGET_WRITE_KEY` | `retrieveKey` | Failed to POST/store a key to target |
@@ -588,7 +595,11 @@ Sends 1000 requests with concurrency of 50 to `http://localhost:8037/riak/test/k
 
 ### Unit Tests
 
-No unit tests exist in the repository. Key areas that would benefit from test coverage:
+```bash
+go test ./...
+```
+
+`main_test.go` covers the donor round trip of `serveRequest` in both modes; `negativecache/cache_test.go` covers the 404 cache. Key areas that would benefit from test coverage:
 
 - `endpoint.Instances.Next()` round-robin behavior
 - `endpoint.Instance.Do()` retry logic
@@ -596,7 +607,6 @@ No unit tests exist in the repository. Key areas that would benefit from test co
 - URL/header encoding and decoding
 - `getKeysFrom2iResponse` JSON parsing
 - `buildRegexpFromPath` regex compilation and matching
-- `negativecache.Cache` TTL expiry and concurrent access
 
 ---
 
@@ -630,5 +640,5 @@ Requires AWS credentials (profile `solar`) and pushes to the configured ECR regi
 
 ```bash
 ./trickyproxy version
-# version 2.3.0
+# version 2.3.1
 ```

@@ -16,6 +16,7 @@ var riakSecondaryIndexSearch *regexp.Regexp
 // -- DEFAULT ---------------------------------------------
 var isNeedProxyPass = isNeedProxyPassDefault
 var postProcess = postProcessDefault
+var responseAfterStore = responseAfterStoreDefault
 var urlEncoder = urlNoEncoder
 var headerEncoder = headerNoEncoder
 var headerDecoder = headerNoEncoder
@@ -30,6 +31,7 @@ func setRiakProxyMode() {
 
 	isNeedProxyPass = isNeedProxyPassRiak
 	postProcess = postProcessRiak
+	responseAfterStore = responseAfterStoreRiak
 	urlEncoder = riakURLEncoder
 	headerEncoder = riakHeaderEncoder
 	headerDecoder = riakHeaderDecoder
@@ -82,6 +84,32 @@ func postProcessRiak(donor, target *endpoint.Instance, resp *http.Response, r *h
 		return false, nil // exit without errors (no storing second time needed)
 	}
 	return postProcessDefault(donor, target, resp, r, body)
+}
+
+func responseAfterStoreDefault(target *endpoint.Instance, r *http.Request, resp *http.Response, body []byte) (*http.Response, []byte) {
+	return resp, body
+}
+
+// responseAfterStoreRiak serves the target's copy of a key just stored from the donor: Riak adds its
+// own entry to the copy's vclock, so a client holding the donor's vclock would fail its next
+// conditional write. Falls back to the donor's response if the copy cannot be read.
+func responseAfterStoreRiak(target *endpoint.Instance, r *http.Request, resp *http.Response, body []byte) (*http.Response, []byte) {
+	stored, storedBody, err := target.Do(r)
+	if err != nil {
+		zap.L().Error("TARGET_REREAD",
+			zap.String("url", r.URL.String()),
+			zap.String("error", err.Error()),
+		)
+		return resp, body
+	}
+	if stored.StatusCode != http.StatusOK {
+		zap.L().Error("TARGET_REREAD",
+			zap.String("url", r.URL.String()),
+			zap.String("status", stored.Status),
+		)
+		return resp, body
+	}
+	return stored, storedBody
 }
 
 func storeSecondaryIndexeResponse(donor, target *endpoint.Instance, resp *http.Response, r *http.Request, body []byte) (err error) {
