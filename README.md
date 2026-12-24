@@ -1,6 +1,6 @@
 # trickyproxy
 
-**Version:** 2.3.1
+**Version:** 2.3.2
 
 An HTTP reverse proxy that implements a **read-through / write-back caching pattern** between a primary storage ("target") and one or more read-only data sources ("donors"). When the target doesn't have the requested data, trickyproxy transparently fetches it from a donor and stores it back into the target for future requests.
 
@@ -135,6 +135,7 @@ Wraps an `http.Client` with endpoint-specific configuration:
 - `NewTLS(protocol, host, port, auth, keyfile, crtfile)` — creates a TLS-enabled instance with client certificates
 - `MakeReadOnly()` — marks the instance as read-only (blocks write methods)
 - `Do(req)` — executes the request with URL/header rewriting, body buffering, and up to 10 retries
+  - The client's hop-by-hop headers (`Connection` and the headers it names, `Keep-Alive`, `Proxy-Connection`, `TE`, `Upgrade`) are not forwarded: connections to the endpoint are the proxy's own.
 - `Get(path)` / `Post(path, headers, body)` — convenience wrappers
 
 #### `endpoint.Instances`
@@ -599,7 +600,7 @@ Sends 1000 requests with concurrency of 50 to `http://localhost:8037/riak/test/k
 go test ./...
 ```
 
-`main_test.go` covers the donor round trip of `serveRequest` in both modes; `negativecache/cache_test.go` covers the 404 cache. Key areas that would benefit from test coverage:
+`main_test.go` covers the donor round trip of `serveRequest` in both modes; `endpoint/endpoint_test.go` covers hop-by-hop headers and a request on a connection the server has closed; `negativecache/cache_test.go` covers the 404 cache. Key areas that would benefit from test coverage:
 
 - `endpoint.Instances.Next()` round-robin behavior
 - `endpoint.Instance.Do()` retry logic
@@ -640,5 +641,5 @@ Requires AWS credentials (profile `solar`) and pushes to the configured ECR regi
 
 ```bash
 ./trickyproxy version
-# version 2.3.1
+# version 2.3.2
 ```

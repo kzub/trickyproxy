@@ -20,7 +20,7 @@ import (
 type resultStatus int
 
 const (
-	version   string       = "2.3.1"
+	version   string       = "2.3.2"
 	servOk    resultStatus = iota
 	servFail  resultStatus = iota
 	servRetry resultStatus = iota
