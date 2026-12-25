@@ -34,6 +34,19 @@ type Instance struct {
 	client        *http.Client
 }
 
+// maxIdleConns is above the number of parallel requests at peak. With net/http's default of 2 the
+// proxy closes every other connection after one request and runs out of local ports under load.
+const maxIdleConns = 256
+
+func newTransport(tlsConfig *tls.Config) *http.Transport {
+	return &http.Transport{
+		TLSClientConfig:     tlsConfig,
+		DisableCompression:  true, // without this decompress plain data by default.
+		MaxIdleConnsPerHost: maxIdleConns,
+		IdleConnTimeout:     60 * time.Second, // before the server closes it: nginx 75 s, Riak 5 min
+	}
+}
+
 // New make new enfpoint
 func New(host, port, protocol, auth string, urlEncoder URLModifier, headerEncoder, headerDecoder HeaderModifier, timeout time.Duration) *Instance {
 	if protocol != "http" && protocol != "https" {
@@ -50,10 +63,8 @@ func New(host, port, protocol, auth string, urlEncoder URLModifier, headerEncode
 		headerEncoder: headerEncoder,
 		headerDecoder: headerDecoder,
 		client: &http.Client{
-			Timeout: timeout,
-			Transport: &http.Transport{
-				DisableCompression: true, // without this decompress plain data by default.
-			},
+			Timeout:   timeout,
+			Transport: newTransport(nil),
 		},
 	}
 }
@@ -71,10 +82,7 @@ func NewTLS(protocol, host, port, auth, keyfile, crtfile string, timeout time.Du
 		InsecureSkipVerify: true,
 	}
 	Instance := New(host, port, protocol, auth, nil, nil, nil, timeout)
-	Instance.client.Transport = &http.Transport{
-		TLSClientConfig:    config,
-		DisableCompression: true,
-	}
+	Instance.client.Transport = newTransport(config)
 	return Instance
 }
 

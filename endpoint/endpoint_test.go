@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -103,5 +105,41 @@ func TestBodyIsForwarded(t *testing.T) {
 	}
 	if got != "value" {
 		t.Errorf("the target got body %q", got)
+	}
+}
+
+func TestParallelRequestsReuseConnections(t *testing.T) {
+	const parallel = 50
+	var opened int32
+	var inFlight sync.WaitGroup // holds every answer until all the requests of a round have arrived
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inFlight.Done()
+		inFlight.Wait()
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			atomic.AddInt32(&opened, 1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	inst := newTestInstance(srv.Listener.Addr().String())
+
+	for round := 0; round < 2; round++ {
+		inFlight.Add(parallel)
+		var clients sync.WaitGroup
+		for i := 0; i < parallel; i++ {
+			clients.Add(1)
+			go func() {
+				defer clients.Done()
+				if _, _, err := inst.Do(httptest.NewRequest("GET", "/riak/b/k", nil)); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		clients.Wait()
+	}
+	if n := atomic.LoadInt32(&opened); n != parallel {
+		t.Errorf("%d connections for two rounds of %d parallel requests, want %d", n, parallel, parallel)
 	}
 }
