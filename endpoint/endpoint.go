@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"go.uber.org/zap"
+	"io"
 	"io/ioutil"
 	"log"
 	"net/http"
@@ -33,6 +34,19 @@ type Instance struct {
 	client        *http.Client
 }
 
+// maxIdleConns is above the number of parallel requests at peak. With net/http's default of 2 the
+// proxy closes every other connection after one request and runs out of local ports under load.
+const maxIdleConns = 256
+
+func newTransport(tlsConfig *tls.Config) *http.Transport {
+	return &http.Transport{
+		TLSClientConfig:     tlsConfig,
+		DisableCompression:  true, // without this decompress plain data by default.
+		MaxIdleConnsPerHost: maxIdleConns,
+		IdleConnTimeout:     60 * time.Second, // before the server closes it: nginx 75 s, Riak 5 min
+	}
+}
+
 // New make new enfpoint
 func New(host, port, protocol, auth string, urlEncoder URLModifier, headerEncoder, headerDecoder HeaderModifier, timeout time.Duration) *Instance {
 	if protocol != "http" && protocol != "https" {
@@ -49,10 +63,8 @@ func New(host, port, protocol, auth string, urlEncoder URLModifier, headerEncode
 		headerEncoder: headerEncoder,
 		headerDecoder: headerDecoder,
 		client: &http.Client{
-			Timeout: timeout,
-			Transport: &http.Transport{
-				DisableCompression: true, // without this decompress plain data by default.
-			},
+			Timeout:   timeout,
+			Transport: newTransport(nil),
 		},
 	}
 }
@@ -70,10 +82,7 @@ func NewTLS(protocol, host, port, auth, keyfile, crtfile string, timeout time.Du
 		InsecureSkipVerify: true,
 	}
 	Instance := New(host, port, protocol, auth, nil, nil, nil, timeout)
-	Instance.client.Transport = &http.Transport{
-		TLSClientConfig:    config,
-		DisableCompression: true,
-	}
+	Instance.client.Transport = newTransport(config)
 	return Instance
 }
 
@@ -98,6 +107,32 @@ func getURLText(inst *Instance, method string, u *url.URL) string {
 	}
 
 	return text
+}
+
+// hopByHopHeaders describe the client's own connection to the proxy, not the proxy's to the endpoint.
+var hopByHopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Connection", "Te", "Upgrade"}
+
+// removeHopByHopHeaders drops them and every header the client named in Connection. A forwarded
+// "Connection: close" makes Riak close the connection without saying so in its response, and the
+// next request on that connection fails.
+func removeHopByHopHeaders(h http.Header) {
+	for _, v := range h["Connection"] {
+		for _, name := range strings.Split(v, ",") {
+			h.Del(strings.TrimSpace(name))
+		}
+	}
+	for _, name := range hopByHopHeaders {
+		h.Del(name)
+	}
+}
+
+// newBody returns http.NoBody for empty data: net/http re-sends a GET or HEAD by itself when the
+// server has closed the kept connection, but only if the request has no body.
+func newBody(data []byte) io.ReadCloser {
+	if len(data) == 0 {
+		return http.NoBody
+	}
+	return ioutil.NopCloser(bytes.NewBuffer(data))
 }
 
 func (inst *Instance) getRequest(originalRq *http.Request) *http.Request {
@@ -127,6 +162,7 @@ func (inst *Instance) getRequest(originalRq *http.Request) *http.Request {
 			header[k] = v
 		}
 	}
+	removeHopByHopHeaders(header)
 	if inst.auth != "" {
 		header["Authorization"] = append(header["Authorization"], "Basic "+inst.auth)
 	}
@@ -188,7 +224,7 @@ func (inst *Instance) Do(originalRq *http.Request) (resp *http.Response, body []
 			)
 			return nil, nil, err
 		}
-		rq.Body = ioutil.NopCloser(bytes.NewBuffer(rqBodyData))
+		rq.Body = newBody(rqBodyData)
 	}
 
 	// make a request!
@@ -205,7 +241,7 @@ func (inst *Instance) Do(originalRq *http.Request) (resp *http.Response, body []
 
 		// make new reader from stored data
 		if rq.Body != nil {
-			rq.Body = ioutil.NopCloser(bytes.NewBuffer(rqBodyData))
+			rq.Body = newBody(rqBodyData)
 		}
 		// make a request again!
 		resp, err = inst.client.Do(rq)
